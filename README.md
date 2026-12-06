@@ -202,7 +202,29 @@ fuera de ventana o repetidas; respuestas que no son JSON; errores 429/5xx; caíd
 
 ## Errores controlados
 
-Todos los errores tienen la forma `{"detail": "..."}` y están documentados en `/docs`.
+Todos los errores devuelven un JSON con la clave `detail`, pero su contenido depende del tipo de error:
+
+- **Errores de negocio y de acceso** (401, 403, 404, 409, 429, 502, 503 y algunos 422): `detail` es un **texto**.
+  Ejemplo (404): `{"detail": "Product not found"}`
+- **Errores de validación de la petición** (422 generado por FastAPI/Pydantic cuando el cuerpo o los parámetros no son
+  válidos): `detail` es una **lista** con un objeto por cada campo inválido, que indica dónde está el error (`loc`),
+  el motivo (`msg`) y el tipo (`type`). Ejemplo (crear un producto con el nombre vacío):
+
+```json
+{
+  "detail": [
+    {
+      "type": "string_too_short",
+      "loc": ["body", "name"],
+      "msg": "String should have at least 1 character",
+      "input": "",
+      "ctx": {"min_length": 1}
+    }
+  ]
+}
+```
+
+Los errores están documentados en `/docs`.
 
 | Código | Cuándo |
 |---|---|
@@ -210,7 +232,7 @@ Todos los errores tienen la forma `{"detail": "..."}` y están documentados en `
 | 403 | Clave válida sin permiso para esa operación |
 | 404 | Producto inexistente, o sin datos en las fuentes de búsqueda |
 | 409 | Nombre de producto repetido; o histórico insuficiente para detectar un pico |
-| 422 | Parámetros o cuerpo inválidos; o datos rechazados por las reglas de calidad de la ingesta |
+| 422 | Parámetros o cuerpo inválidos (`detail` es una lista de errores de validación); consulta de búsqueda demasiado corta o datos rechazados por las reglas de calidad de la ingesta (`detail` es un texto) |
 | 429 | Demasiadas peticiones (búsqueda) o ingesta demasiado seguida |
 | 502 | La API externa falla o devuelve algo ilegible |
 | 503 | Ingesta sin configurar (falta `WIKI_USER_AGENT`) o fuente de búsqueda no disponible |
@@ -266,3 +288,10 @@ El detalle está en el apartado 12 de [`docs/Documento_proyecto_TrendWatch.docx`
 En resumen: idea concretada (problema, usuarios, alcance), endpoints/UML/riesgos/planificación incluidos, fuente de datos
 oficial en lugar de una librería no oficial, lenguaje preciso ("interés", no "volumen de búsquedas"), y un repositorio
 con código ejecutable, ingesta documentada y tests.
+
+## Correcciones del Checkpoint 2
+
+El detalle está en el apartado 13 de [`docs/Documento_proyecto_TrendWatch.docx`](docs/Documento_proyecto_TrendWatch.docx).
+En resumen: el zip de la entrega se genera con `git archive` para que no incluya el entorno virtual (`venv`), la carpeta
+`.git`, cachés ni el `.env`; la documentación de errores describe ahora el formato real (texto en los errores de
+negocio y de acceso, lista en el 422 de validación); y el recuento de pruebas del documento coincide con la suite actual.
