@@ -51,6 +51,22 @@ python -m uvicorn main:app --reload
 Los secretos **nunca** van en el código: se leen del entorno o de `.env`, que está en `.gitignore`.
 `.env.example` solo contiene valores de ejemplo.
 
+### Con Docker (recomendado)
+
+Requisitos: Docker con Compose v2. No hace falta instalar Python ni crear el entorno virtual.
+
+```bash
+cp .env.example .env              # (Windows: copy .env.example .env) y edita .env: pon tus claves
+docker compose up --build
+```
+
+- La API queda en http://localhost:8000 y Swagger en http://localhost:8000/docs (puerto configurable con `API_PORT` en `.env`).
+- Si falta `ADMIN_API_KEY`, `docker compose` se detiene con un mensaje claro en lugar de arrancar una API sin protección.
+- Los datos se guardan en el volumen `trendwatch-data`: sobreviven a `docker compose down`, y `docker compose down -v` los reinicia a los 20 productos de ejemplo.
+- Las claves y el contacto de Wikimedia llegan por variables de entorno: **no** se copian dentro de la imagen (`.dockerignore` excluye `.env`).
+- Ejecutar los tests dentro del contenedor (sin Internet y sin tocar el volumen de datos): `docker compose run --rm tests`
+- Parar: `Ctrl+C`, o `docker compose down` si lo lanzaste con `-d`.
+
 ## Autenticación y autorización
 
 La clave se envía en la cabecera `X-API-Key`.
@@ -270,6 +286,7 @@ Los resultados se guardan 1 hora en memoria.
 ├── data/products.json   # Datos (20 productos de ejemplo, source "demo")
 ├── docs/                # Documento de la idea, UML, componentes y flujo de ingesta
 ├── conftest.py, test_*.py
+├── Dockerfile, docker-compose.yml, .dockerignore   # Ejecución con contenedores
 ├── requirements.txt, .env.example, .gitignore
 ```
 
