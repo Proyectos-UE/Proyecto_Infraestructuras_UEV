@@ -260,6 +260,13 @@ gratuitas: **Google Trends** (PyTrends; índice relativo 0-100, **no** es el nú
 `partial: true` en el mes en curso. PyTrends no es oficial: si Google lo bloquea, se usa Wikipedia o se responde 503.
 Los resultados se guardan 1 hora en memoria.
 
+## Dashboard
+
+Interfaz Streamlit para consultar la demanda estimada, productos en alza y productos vigilados.
+Se ejecuta con `streamlit run dashboard/app.py` tras instalar `dashboard/requirements.txt`.
+Configura `API_URL` para indicar la URL de la API; `USE_MOCK_DEMAND=true` activa datos simulados para la pantalla de demanda.
+Consulta [dashboard/README.md](dashboard/README.md) para instrucciones y limitaciones.
+
 ## Estructura
 
 ```
