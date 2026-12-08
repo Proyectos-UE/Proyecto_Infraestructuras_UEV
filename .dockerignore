@@ -16,5 +16,6 @@ __pycache__/
 # No hacen falta para ejecutar la API (los tests y data/products.json SÍ se quedan)
 docs/
 pruebas/
+dashboard/
 *.zip
 data/*.tmp
