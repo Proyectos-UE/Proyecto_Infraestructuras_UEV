@@ -23,6 +23,18 @@ services:
       - trendwatch-data:/app/data
     restart: unless-stopped
 
+  # Panel web (Streamlit): http://localhost:8501
+  dashboard:
+    build: ./dashboard
+    ports:
+      - "8501:8501"
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
   # Tests dentro del contenedor, SIN el volumen: usan los 20 productos de ejemplo de la imagen
   # Uso: docker compose run --rm tests
   tests:
