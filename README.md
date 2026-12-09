@@ -333,6 +333,13 @@ curl "http://127.0.0.1:8000/v1/demand?q=freidora%20de%20aire&months=24&source=au
 Es un índice de interés relativo (Google Trends 0-100 o visitas a Wikipedia), no ventas reales ni datos de pago.
 Un cambio de fuente entre consultas altera la escala porque ambas fuentes no miden lo mismo.
 
+## Dashboard
+
+Interfaz Streamlit para consultar la demanda estimada, productos en alza y productos vigilados.
+Se ejecuta con `streamlit run dashboard/app.py` tras instalar `dashboard/requirements.txt`.
+Configura `API_URL` para indicar la URL de la API; `USE_MOCK_DEMAND=true` activa datos simulados para la pantalla de demanda.
+Consulta [dashboard/README.md](dashboard/README.md) para instrucciones y limitaciones.
+
 ## Estructura
 
 ```
