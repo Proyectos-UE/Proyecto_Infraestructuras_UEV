@@ -1,0 +1,47 @@
+# TrendWatch: arranque con "docker compose up --build"
+# Las variables se leen del archivo .env de esta carpeta (copia .env.example a .env y edítalo).
+name: trendwatch
+
+services:
+  api:
+    build: .
+    image: trendwatch-api:latest
+    container_name: trendwatch-api
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      # Sin ADMIN_API_KEY la API no arranca: compose se detiene con este mensaje
+      ADMIN_API_KEY: "${ADMIN_API_KEY:?Falta ADMIN_API_KEY. Copia .env.example a .env y rellena las claves}"
+      INGEST_API_KEY: "${INGEST_API_KEY:-}"
+      WIKI_USER_AGENT: "${WIKI_USER_AGENT:-}"
+      INGEST_SOURCE: "${INGEST_SOURCE:-wikipedia}"
+      INGEST_COOLDOWN_SECONDS: "${INGEST_COOLDOWN_SECONDS:-30}"
+      SEARCH_RATE_LIMIT_PER_MINUTE: "${SEARCH_RATE_LIMIT_PER_MINUTE:-20}"
+      DATA_FILE: /app/data/products.json
+    volumes:
+      # Los datos sobreviven a "docker compose down"; "docker compose down -v" los reinicia
+      - trendwatch-data:/app/data
+    restart: unless-stopped
+
+  # Panel web (Streamlit): http://localhost:8501
+  dashboard:
+    build: ./dashboard
+    ports:
+      - "8501:8501"
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Tests dentro del contenedor, SIN el volumen: usan los 20 productos de ejemplo de la imagen
+  # Uso: docker compose run --rm tests
+  tests:
+    build: .
+    image: trendwatch-api:latest
+    profiles: ["test"]
+    command: ["python", "-m", "pytest", "-q"]
+
+volumes:
+  trendwatch-data:
