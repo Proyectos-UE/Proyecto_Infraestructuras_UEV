@@ -76,6 +76,7 @@ que actualiza los datos: si se filtrara, no permitiría borrar ni crear nada.
 | `GET /v1/products/{id}/spike` | ¿Hay un pico ahora? (`window`, `z_threshold`) | Público |
 | `GET /v1/rankings/rising` | Productos ordenados por crecimiento | Público |
 | `GET /v1/search?q=…` | Interés mensual de cualquier término | Público (límite por IP) |
+| `GET /v1/demand?q=…` | Resumen de demanda estimada de cualquier término | Público (límite por IP) |
 | `POST /v1/products/{id}/ingest` | Ingesta de un producto | ingest / admin |
 | `POST /v1/ingest` | Ingesta de todos los productos (o de una `category`) | ingest / admin |
 | `POST /v1/products` | Añadir un producto | admin |
@@ -259,6 +260,65 @@ gratuitas: **Google Trends** (PyTrends; índice relativo 0-100, **no** es el nú
 **Wikipedia** (visitas al artículo, si existe). Cada respuesta incluye `unit` con el significado del número y
 `partial: true` en el mes en curso. PyTrends no es oficial: si Google lo bloquea, se usa Wikipedia o se responde 503.
 Los resultados se guardan 1 hora en memoria.
+## Demanda estimada
+
+`GET /v1/demand?q=freidora de aire&months=24` resume la demanda estimada de un término a partir de la serie mensual
+de `GET /v1/search` (misma caché de 1 hora y mismo límite por IP). Devuelve el índice de demanda estimada, nivel,
+tendencia, mes de máximo interés y la serie completa con el mes en curso marcado como `partial: true`.
+
+### Cómo se calcula
+
+Constantes definidas en `demand.py`:
+
+| Constante | Valor | Qué controla |
+|---|---|---|
+| `MIN_COMPLETE_MONTHS` | `6` | Meses completos mínimos; con menos responde `409` |
+| `WINDOW_MONTHS` | `3` | Meses de cada tramo comparado (`recent_avg` frente a `previous_avg`) |
+| `LOW_THRESHOLD` | `34` | `demand_index` menor que `34` → `"low"` |
+| `HIGH_THRESHOLD` | `67` | Desde `67` → `"high"` (entre `34` y `67`, `"medium"`) |
+| `TREND_THRESHOLD` | `10` | Variación porcentual para marcar `"rising"` (`>= 10`) o `"falling"` (`<= -10`) |
+
+1. Descarta el mes en curso (`partial: true`) para los cálculos y cuenta los meses completos en `months_analyzed`.
+2. Calcula `recent_avg` con los últimos `WINDOW_MONTHS` meses completos y `previous_avg` con los `WINDOW_MONTHS` anteriores.
+3. Calcula `demand_index = round(recent_avg / max_serie_completa * 100, 1)` (`0.0` si el máximo es `0`).
+4. Calcula `change_pct = round((recent_avg - previous_avg) / previous_avg * 100, 1)`. Si `previous_avg == 0`, devuelve `change_pct: null` y `trend: "rising"` cuando `recent_avg > 0` (`"stable"` si es `0`).
+5. Asigna `peak_month` al mes completo con el valor máximo; en caso de empate, gana el más reciente.
+
+
+### Ejemplo de petición
+
+```bash
+curl "http://127.0.0.1:8000/v1/demand?q=freidora%20de%20aire&months=24&source=auto&geo=ES"
+```
+
+### Ejemplo de respuesta (200)
+
+```json
+{
+  "query": "freidora de aire",
+  "source": "trends",
+  "unit": "Índice relativo de Google Trends (0-100); no es el número de búsquedas.",
+  "geo": "ES",
+  "note": null,
+  "demand_index": 72.5,
+  "level": "high",
+  "recent_avg": 58.0,
+  "previous_avg": 41.3,
+  "change_pct": 40.4,
+  "trend": "rising",
+  "peak_month": "2026-11",
+  "months_analyzed": 24,
+  "partial_month_ignored": true,
+  "series": [
+    {"month": "2024-12", "value": 20.0, "partial": false},
+    {"month": "2026-12", "value": 35.0, "partial": true}
+  ]
+}
+```
+
+### Limitación
+Es un índice de interés relativo (Google Trends 0-100 o visitas a Wikipedia), no ventas reales ni datos de pago.
+Un cambio de fuente entre consultas altera la escala porque ambas fuentes no miden lo mismo.
 
 ## Estructura
 

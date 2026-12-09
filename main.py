@@ -20,6 +20,7 @@ load_dotenv()  # lee el archivo .env si existe (nunca pisa variables ya definida
 
 import ingest  # noqa: E402
 import search  # noqa: E402
+from demand import estimate_demand  # noqa: E402
 from spike import analyze  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -190,6 +191,24 @@ class SearchRead(BaseModel):
     geo: str | None
     note: str | None
     months: list[MonthPoint]
+
+
+class DemandRead(BaseModel):
+    query: str = Field(description="Término consultado.")
+    source: str = Field(description="Fuente usada: trends o wikipedia.")
+    unit: str = Field(description="Qué significa el número (no son búsquedas exactas).")
+    geo: str | None = Field(description="País de los datos; null si no se filtra por país.")
+    note: str | None = Field(description="Aviso sobre la fuente, p. ej. si se usó el respaldo.")
+    demand_index: float = Field(description="Media reciente respecto al máximo de la serie (0-100).")
+    level: Literal["low", "medium", "high"] = Field(description="Nivel de demanda estimada.")
+    recent_avg: float = Field(description="Media de los 3 últimos meses completos.")
+    previous_avg: float = Field(description="Media de los 3 meses completos anteriores.")
+    change_pct: float | None = Field(description="Cambio porcentual entre ambas medias; null si la anterior es 0.")
+    trend: Literal["rising", "falling", "stable"] = Field(description="Tendencia del interés.")
+    peak_month: str = Field(description="Mes completo con mayor interés (AAAA-MM).")
+    months_analyzed: int = Field(description="Número de meses completos usados.")
+    partial_month_ignored: bool = Field(description="Indica si se descartó el mes en curso.")
+    series: list[MonthPoint] = Field(description="Serie mensual, incluido el mes en curso marcado como partial.")
 
 
 class IngestReport(BaseModel):
@@ -408,6 +427,40 @@ def search_term(
         raise HTTPException(404, str(exc))
     except search.SourceUnavailable as exc:
         raise HTTPException(503, str(exc))
+
+
+@app.get("/v1/demand", tags=["Búsqueda"], summary="Resumen de demanda estimada de un término",
+         dependencies=[Depends(limit_search)],
+         responses={
+             404: {"model": ErrorResponse, "description": "No source has data for that term"},
+             409: {"model": ErrorResponse, "description": "Not enough history to estimate demand"},
+             422: {"model": ErrorResponse, "description": "Query too short (text) or invalid parameters (list of errors)"},
+             429: {"model": ErrorResponse, "description": "Too many searches"},
+             503: {"model": ErrorResponse, "description": "Sources not responding (e.g. Google blocked the request)"},
+         })
+def demand_summary(
+    q: Annotated[str, Query(max_length=80, description="Término a buscar, p. ej. 'freidora de aire'.")],
+    months: Annotated[int, Query(ge=6, le=240, description="Meses de la serie, incluido el mes en curso.")] = 24,
+    source: Annotated[Literal["auto", "trends", "wikipedia"], Query()] = "auto",
+    geo: Annotated[str, Query(pattern="^([A-Za-z]{2})?$", description="País (ES, MX…); vacío = mundo.")] = "ES",
+) -> DemandRead:
+    """Nivel, tendencia y mes de máximo interés. Es un índice de interés relativo: no son ventas ni búsquedas."""
+    term = q.strip()
+    if len(term) < 2:
+        raise HTTPException(422, "The query must have at least 2 characters")
+    try:
+        data = search.get_monthly(term, months, geo.upper(), source)
+    except search.NoData as exc:
+        raise HTTPException(404, str(exc))
+    except search.SourceUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    summary = estimate_demand(data["months"])
+    if summary is None:
+        raise HTTPException(409, "Not enough history to estimate demand")
+    return DemandRead(
+        query=data["query"], source=data["source"], unit=data["unit"], geo=data["geo"], note=data["note"],
+        partial_month_ignored=any(m["partial"] for m in data["months"]), series=data["months"], **summary,
+    )
 
 
 # ======================================================================
