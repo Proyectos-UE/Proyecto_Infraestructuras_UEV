@@ -19,3 +19,4 @@ pruebas/
 dashboard/
 *.zip
 data/*.tmp
+data/*.db*
