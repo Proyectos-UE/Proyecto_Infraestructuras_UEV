@@ -25,6 +25,10 @@ API_URL = os.getenv("API_URL", "http://localhost:8000")
 USE_MOCK_DEMAND = os.getenv("USE_MOCK_DEMAND", "false").strip().lower() == "true"
 client = TrendWatchClient(API_URL)
 
+# Etiquetas en español para los valores de nivel y tendencia que devuelve /v1/demand
+LEVELS = {"low": "Baja", "medium": "Media", "high": "Alta"}
+TRENDS = {"rising": "Al alza", "stable": "Estable", "falling": "A la baja"}
+
 # Catálogo ilustrativo: no se presenta como información en tiempo real.
 DEMO_PRODUCTS = [
     {"id": 1, "name": "Freidora de aire", "category": "hogar"},
@@ -133,7 +137,7 @@ def mock_demand(query: str, months: int, geo: str) -> dict[str, Any]:
     return {
         "query": query,
         "source": "trends",
-        "unit": "?ndice relativo de Google Trends (0-100); no es el n?mero de b?squedas.",
+        "unit": "Índice relativo de Google Trends (0-100); no es el número de búsquedas.",
         "geo": geo,
         "note": "Datos simulados para probar la interfaz; no proceden de Google Trends.",
         "demand_index": demand_index,
@@ -215,9 +219,9 @@ with tab_demand:
                     st.caption(demand["note"])
                 metric_cols = st.columns(4)
                 metric_cols[0].metric("Índice actual", demand.get("demand_index", "—"))
-                metric_cols[1].metric("Nivel", str(demand.get("level", "—")).capitalize())
+                metric_cols[1].metric("Nivel", LEVELS.get(demand.get("level"), "—"))
                 metric_cols[2].metric("Cambio", f'{demand.get("change_pct", 0):+.1f}%')
-                metric_cols[3].metric("Tendencia", str(demand.get("trend", "—")).capitalize())
+                metric_cols[3].metric("Tendencia", TRENDS.get(demand.get("trend"), "—"))
                 series = demand.get("series", [])
                 if series:
                     st.line_chart(
@@ -251,7 +255,7 @@ with tab_rising:
                 }
                 for item in rising
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
         st.bar_chart(
