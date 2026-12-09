@@ -13,6 +13,7 @@ os.environ.update(
     ADMIN_API_KEY="clave-admin-de-prueba",
     INGEST_API_KEY="clave-ingesta-de-prueba",
     DATA_FILE=str(_TMP / "products.json"),
+    DATABASE_FILE=str(_TMP / "trendwatch.db"),
     INGEST_COOLDOWN_SECONDS="0",
     SEARCH_RATE_LIMIT_PER_MINUTE="1000",
     WIKI_USER_AGENT="TrendWatchTests/1.0 (tests@example.com)",
