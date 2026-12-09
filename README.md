@@ -46,10 +46,22 @@ python -m uvicorn main:app --reload
 | `INGEST_SOURCE` | No (`wikipedia`) | Fuente por defecto de la ingesta: `wikipedia` o `simulated` |
 | `INGEST_COOLDOWN_SECONDS` | No (`30`) | Espera mínima entre ingestas del mismo producto |
 | `SEARCH_RATE_LIMIT_PER_MINUTE` | No (`20`) | Límite de búsquedas por minuto y por IP |
-| `DATA_FILE` | No | Archivo de datos (por defecto `data/products.json`) |
+| `DATA_FILE` | No | Semilla inicial (por defecto `data/products.json`) |
+| `DATABASE_FILE` | No | Base SQLite (por defecto `data/trendwatch.db`) |
 
 Los secretos **nunca** van en el código: se leen del entorno o de `.env`, que está en `.gitignore`.
 `.env.example` solo contiene valores de ejemplo.
+
+## Persistencia
+
+SQLite guarda los productos en `products`, sus series en `series_points` y las últimas 200 ingestas en `ingest_runs`.
+La semilla JSON se carga solo la primera vez, dentro de una transacción. Borrar todos los productos no vuelve a cargar la semilla.
+Cada ingesta guarda los puntos y su fuente en una sola transacción, con un máximo de 730 puntos por producto.
+Los identificadores borrados no se reutilizan y al borrar un producto se borra su serie.
+
+Para inspeccionar las tablas: `sqlite3 data/trendwatch.db ".tables"`.
+Para reiniciar el catálogo, detén la API y borra la base de datos configurada en `DATABASE_FILE` (por defecto `data/trendwatch.db`).
+Se perderán los cambios y las ingestas; al arrancar se cargará la semilla de nuevo.
 
 ## Autenticación y autorización
 
@@ -167,7 +179,7 @@ indica el título exacto en el campo `wiki_article` al crearlo.
 | 1. Extracción | Pide los datos a la API externa (timeout 15 s, un reintento ante fallos de red o 5xx) | **502** |
 | 2. Validación | Cada registro se valida con Pydantic: fecha `AAAAMMDDHH` válida y visitas enteras ≥ 0. Un registro malo se rechaza sin afectar al resto | Se descarta y se cuenta |
 | 3. Reglas | Solo fechas dentro de la ventana (los `days` días hasta **ayer**); sin fechas repetidas; **calidad mínima**: si más del 20 % de los registros son inválidos se rechaza la tanda entera | **422**, no se carga nada |
-| 4. Carga | Fusión por fecha (**idempotente**). Si cambia la fuente, la serie anterior se **sustituye** (una serie nunca mezcla orígenes). Guardado atómico en `data/products.json` | — |
+| 4. Carga | Fusión por fecha (**idempotente**). Si cambia la fuente, la serie anterior se **sustituye** (una serie nunca mezcla orígenes). Guardado atómico en SQLite | — |
 
 Si la API externa no tiene datos de ese artículo (404 de Wikimedia), el informe indica `status: "no_data"` y los
 datos existentes no se tocan.
@@ -250,6 +262,7 @@ Los tests **no usan Internet** ni tocan tus datos: trabajan con una copia tempor
 |---|---|
 | `test_app.py` | Casos correctos; entradas inválidas (422); recursos inexistentes (404); acceso sin clave o con clave errónea (401); clave sin permiso (403); duplicados (409); persistencia; detector de picos; OpenAPI |
 | `test_ingest.py` | Validación y reglas de la ingesta; idempotencia; cambio de fuente; fallos de la API externa (502); datos de mala calidad (422); configuración ausente (503); espera mínima (429); lotes; permisos |
+| `test_db.py` | Semilla, persistencia, integridad y atomicidad de SQLite |
 | `test_search.py` | Búsqueda libre: fuentes simuladas, respaldo, caché y límite de peticiones |
 
 ## Búsqueda libre
@@ -267,7 +280,9 @@ Los resultados se guardan 1 hora en memoria.
 ├── ingest.py            # Ingesta: API externa → validación → reglas
 ├── spike.py             # Detector de picos (z-score y crecimiento)
 ├── search.py            # Búsqueda libre (Trends / Wikipedia, caché)
-├── data/products.json   # Datos (20 productos de ejemplo, source "demo")
+├── db.py                # Persistencia SQLite
+├── data/products.json   # Semilla inicial (20 productos, source "demo")
+├── data/trendwatch.db   # Base local, generada al arrancar (no versionada)
 ├── docs/                # Documento de la idea, UML, componentes y flujo de ingesta
 ├── conftest.py, test_*.py
 ├── requirements.txt, .env.example, .gitignore
@@ -275,8 +290,7 @@ Los resultados se guardan 1 hora en memoria.
 
 ## Limitaciones
 
-- Los datos se guardan en un archivo JSON: sirve para esta fase, pero no escala a varias instancias. Siguiente paso: base de datos.
-- Los identificadores nuevos continúan desde el mayor existente: si se borra el último y se reinicia el servicio, ese id podría reutilizarse.
+- SQLite guarda los datos localmente; no es una base distribuida.
 - Se mide **interés** (visitas), no ventas; y **no** el número exacto de búsquedas (esos datos son de pago).
 - Wikipedia solo cubre temas con artículo; PyTrends no es oficial y puede ser bloqueado.
 - Las claves son compartidas por rol: no distinguen entre personas.

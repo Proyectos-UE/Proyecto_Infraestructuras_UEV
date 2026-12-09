@@ -1,6 +1,5 @@
 """TrendWatch API: detección temprana de picos de interés en productos y nichos."""
 import datetime as dt
-import json
 import logging
 import os
 import secrets
@@ -18,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 load_dotenv()  # lee el archivo .env si existe (nunca pisa variables ya definidas)
 
+from db import Database, DuplicateName  # noqa: E402
 import ingest  # noqa: E402
 import search  # noqa: E402
 from spike import analyze  # noqa: E402
@@ -243,36 +243,32 @@ def to_read(product: Product) -> ProductRead:
 
 
 # ======================================================================
-# 4. Datos: carga validada al arrancar y guardado atómico
+# 4. Datos: persistencia SQLite
 # ======================================================================
-LOCK = threading.RLock()  # los endpoints se ejecutan en hilos distintos
+LOCK = threading.RLock()
+DATABASE_FILE = Path(os.environ.get("DATABASE_FILE", Path(__file__).parent / "data" / "trendwatch.db"))
+database = Database(DATABASE_FILE)
 
-CATALOG: list[Product] = TypeAdapter(list[Product]).validate_json(DATA_FILE.read_text(encoding="utf-8"))
-if len({row.id for row in CATALOG}) != len(CATALOG):
-    raise ValueError("Duplicate product identifiers")
-if len({row.name.lower() for row in CATALOG}) != len(CATALOG):
-    raise ValueError("Duplicate product names")
 
-# Un ID borrado no se vuelve a asignar mientras el servicio esté en marcha
-NEXT_ID = max((row.id for row in CATALOG), default=0) + 1
-RUNS: deque[IngestRun] = deque(maxlen=200)  # registro de las últimas ingestas
+def load_seed() -> list[dict]:
+    products = TypeAdapter(list[Product]).validate_json(DATA_FILE.read_text(encoding="utf-8"))
+    return [product.model_dump(mode="json") for product in products]
+
+
+database.initialize(load_seed)
 _last_ingest: dict[int, float] = {}
 _search_hits: dict[str, deque] = defaultdict(deque)
 
 
-def save_catalog() -> None:
-    """Escribe el catálogo en disco de forma atómica (archivo temporal + reemplazo)."""
-    payload = json.dumps([row.model_dump(mode="json") for row in CATALOG], ensure_ascii=False, indent=1)
-    tmp = DATA_FILE.with_suffix(".tmp")
-    tmp.write_text(payload, encoding="utf-8")
-    os.replace(tmp, DATA_FILE)
+def catalog() -> list[Product]:
+    return [Product.model_validate(row) for row in database.list_products()]
 
 
 def find_or_404(product_id: int) -> Product:
-    product = next((row for row in CATALOG if row.id == product_id), None)
+    product = database.get_product(product_id)
     if product is None:
         raise HTTPException(404, "Product not found")
-    return product
+    return Product.model_validate(product)
 
 
 # ======================================================================
@@ -343,7 +339,7 @@ def list_products(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ProductPage:
     """Página de productos vigilados, filtrada por categoría y ordenada por id."""
-    rows = sorted((row for row in CATALOG if category is None or row.category == category), key=lambda row: row.id)
+    rows = sorted((row for row in catalog() if category is None or row.category == category), key=lambda row: row.id)
     return ProductPage(items=[to_read(row) for row in rows[offset: offset + limit]], total=len(rows), limit=limit, offset=offset)
 
 
@@ -377,7 +373,7 @@ def get_spike(
 @app.get("/v1/rankings/rising", tags=["Análisis"], summary="Ranking de productos en ascenso")
 def rising(limit: Annotated[int, Query(ge=1, le=50)] = 10) -> list[RisingItem]:
     ranking = []
-    for row in CATALOG:
+    for row in catalog():
         result = analyze([p.value for p in row.series])
         if result is not None:
             ranking.append(RisingItem(id=row.id, name=row.name, category=row.category,
@@ -414,8 +410,8 @@ def search_term(
 # 7. Ingesta (API externa -> validación -> reglas -> carga -> informe)
 # ======================================================================
 def _record(product: Product, source: str, status: str, detail: str) -> None:
-    RUNS.append(IngestRun(at=dt.datetime.now(dt.timezone.utc), product_id=product.id, name=product.name,
-                          source=source, status=status, detail=detail))
+    database.record_run(IngestRun(at=dt.datetime.now(dt.timezone.utc), product_id=product.id, name=product.name,
+                          source=source, status=status, detail=detail).model_dump(mode="json"))
     log.info("ingest product=%s source=%s status=%s %s", product.id, source, status, detail)
 
 
@@ -441,25 +437,16 @@ def run_ingest(product: Product, days: int, source: str) -> IngestReport:
             raise HTTPException(422, f"Data rejected, nothing was loaded: {exc}")
 
         with LOCK:
-            replaced = bool(result.points) and bool(product.series) and product.source != source
-            existing = {} if replaced else {point.date: point for point in product.series}
-            inserted = updated = 0
-            for day, value in result.points.items():
-                if day not in existing:
-                    inserted += 1
-                elif existing[day].value != value:
-                    updated += 1
-                existing[day] = SeriesPoint(date=day, value=value)
-            if result.points:
-                product.series = sorted(existing.values(), key=lambda point: point.date)[-730:]
-                product.source = source
-                save_catalog()
+            try:
+                inserted, updated, replaced, total_points = database.save_series(product.id, source, result.points)
+            except KeyError:
+                raise HTTPException(404, "Product not found")
             report = IngestReport(
                 product_id=product.id, name=product.name, source=source,
                 status="ok" if result.points else "no_data", window_start=start, window_end=end,
                 received=result.received, accepted=len(result.points), rejected=result.rejected,
                 inserted=inserted, updated=updated, replaced_previous_source=replaced,
-                rejected_samples=result.samples, total_points=len(product.series),
+                rejected_samples=result.samples, total_points=total_points,
             )
         _record(product, source, report.status,
                 f"received={report.received} accepted={report.accepted} rejected={report.rejected} inserted={inserted} updated={updated}")
@@ -496,7 +483,7 @@ def ingest_all(
     category: Annotated[str | None, Query(max_length=40)] = None,
 ) -> IngestBatch:
     """Ingesta por lotes. Un fallo en un producto no detiene el resto: se informa en `errors`."""
-    targets = [row for row in CATALOG if category is None or row.category == category]
+    targets = [row for row in catalog() if category is None or row.category == category]
     reports, errors = [], []
     for product in targets:
         try:
@@ -513,14 +500,11 @@ def ingest_all(
           response_model=ProductRead, dependencies=[Depends(require_admin)],
           responses={**R401, **R403, 409: {"model": ErrorResponse, "description": "Product name already exists"}})
 def create_product(body: ProductDraft, response: Response) -> ProductRead:
-    global NEXT_ID
-    with LOCK:
-        if any(row.name.lower() == body.name.lower() for row in CATALOG):
-            raise HTTPException(409, "Product name already exists")
-        product = Product(id=NEXT_ID, **body.model_dump())
-        NEXT_ID += 1
-        CATALOG.append(product)
-        save_catalog()
+    try:
+        product_id = database.create_product(body.model_dump(mode="json"))
+    except DuplicateName:
+        raise HTTPException(409, "Product name already exists")
+    product = Product(id=product_id, **body.model_dump())
     response.headers["Location"] = f"/v1/products/{product.id}"
     return to_read(product)
 
@@ -528,20 +512,19 @@ def create_product(body: ProductDraft, response: Response) -> ProductRead:
 @app.delete("/v1/products/{product_id}", tags=["Productos"], summary="Borrar un producto", status_code=204,
             dependencies=[Depends(require_admin)], responses={**R401, **R403, **R404})
 def delete_product(product_id: int) -> Response:
-    with LOCK:
-        CATALOG.remove(find_or_404(product_id))
-        save_catalog()
+    if not database.delete_product(product_id):
+        raise HTTPException(404, "Product not found")
     return Response(status_code=204)
 
 
 @app.get("/v1/admin/summary", tags=["Administración"], summary="Resumen operativo",
          dependencies=[Depends(require_admin)], responses={**R401, **R403})
 def admin_summary() -> dict[str, int]:
-    return {"products_loaded": len(CATALOG), "points_loaded": sum(len(row.series) for row in CATALOG)}
+    return database.count()
 
 
 @app.get("/v1/admin/ingestions", tags=["Administración"], summary="Registro de las últimas ingestas",
          dependencies=[Depends(require_admin)], responses={**R401, **R403})
 def list_ingestions(limit: Annotated[int, Query(ge=1, le=200)] = 20) -> list[IngestRun]:
     """Las ingestas más recientes primero (correctas, sin datos y fallidas)."""
-    return list(reversed(RUNS))[:limit]
+    return [IngestRun.model_validate(row) for row in database.list_runs(limit)]

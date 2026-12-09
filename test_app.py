@@ -1,8 +1,7 @@
 """Tests de la API: casos correctos, entradas inválidas, ausencia de recursos y acceso no autorizado."""
 import datetime as dt
-import json
+import sqlite3
 import os
-from pathlib import Path
 
 import main
 
@@ -117,11 +116,13 @@ def test_id_borrado_no_se_reutiliza(client, admin):
 
 def test_los_cambios_se_guardan_en_disco(client, admin):
     creado = client.post("/v1/products", json={**NUEVO, "name": "Persistente"}, headers=admin).json()
-    en_disco = json.loads(Path(os.environ["DATA_FILE"]).read_text(encoding="utf-8"))
-    assert "Persistente" in [p["name"] for p in en_disco]
+    with sqlite3.connect(os.environ["DATABASE_FILE"]) as conn:
+        en_disco = [p[0] for p in conn.execute("SELECT name FROM products")]
+    assert "Persistente" in en_disco
     client.delete(f"/v1/products/{creado['id']}", headers=admin)
-    en_disco = json.loads(Path(os.environ["DATA_FILE"]).read_text(encoding="utf-8"))
-    assert "Persistente" not in [p["name"] for p in en_disco]
+    with sqlite3.connect(os.environ["DATABASE_FILE"]) as conn:
+        en_disco = [p[0] for p in conn.execute("SELECT name FROM products")]
+    assert "Persistente" not in en_disco
 
 
 def test_resumen_admin(client, admin):
