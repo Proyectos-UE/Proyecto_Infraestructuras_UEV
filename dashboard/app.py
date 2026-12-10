@@ -70,7 +70,7 @@ def load_rising() -> tuple[list[dict[str, Any]], bool]:
     except (APIError, ValueError, TypeError):
         demo = [
             {"id": item["id"], "name": item["name"], "category": item["category"],
-             "growth": float(42 - index * 2), "z_score": 2.4 - index * 0.1,
+             "growth": (42 - index * 2) / 100, "z_score": 2.4 - index * 0.1, "source": "demo",
              "is_spike": index < 3}
             for index, item in enumerate(DEMO_PRODUCTS[:10])
         ]
@@ -93,7 +93,7 @@ def load_series(product_id: int, days: int = 90) -> tuple[dict[str, Any], bool]:
                 "date": (date.today() - timedelta(days=days - index - 1)).isoformat(),
                 "value": round(max(0, value), 1),
             })
-        return {"id": product_id, "name": product["name"], "series": points}, True
+        return {"id": product_id, "name": product["name"], "source": "demo", "series": points}, True
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -124,29 +124,31 @@ def mock_demand(query: str, months: int, geo: str) -> dict[str, Any]:
         })
 
     complete_points = [point for point in series if not point["partial"]]
-    recent_points = complete_points[-3:]
-    previous_points = complete_points[-6:-3]
-    recent = sum(point["value"] for point in recent_points) / len(recent_points)
-    previous = (
-        sum(point["value"] for point in previous_points) / len(previous_points)
-        if previous_points else None
-    )
-    change = ((recent - previous) / previous * 100) if previous else None
-    demand_index = (complete_points[-1] if complete_points else series[-1])["value"]
+    if len(complete_points) < 6:
+        raise APIError("Se necesitan al menos seis meses completos de histórico.", 409)
+    recent = sum(point["value"] for point in complete_points[-3:]) / 3
+    previous = sum(point["value"] for point in complete_points[-6:-3]) / 3
+    top = max(point["value"] for point in complete_points)
+    demand_index = round(recent / top * 100, 1) if top else 0.0
+    change = round((recent - previous) / previous * 100, 1) if previous else None
+    if change is None:
+        trend = "rising" if recent > 0 else "stable"
+    else:
+        trend = "rising" if change >= 10 else "falling" if change <= -10 else "stable"
 
     return {
         "query": query,
-        "source": "trends",
-        "unit": "Índice relativo de Google Trends (0-100); no es el número de búsquedas.",
+        "source": "simulated",
+        "unit": "Índice relativo simulado (0-100); no es el número de búsquedas.",
         "geo": geo,
         "note": "Datos simulados para probar la interfaz; no proceden de Google Trends.",
         "demand_index": demand_index,
-        "level": "high" if demand_index >= 66 else "medium" if demand_index >= 33 else "low",
+        "level": "high" if demand_index >= 67 else "medium" if demand_index >= 34 else "low",
         "recent_avg": round(recent, 1),
         "previous_avg": round(previous, 1) if previous is not None else None,
         "change_pct": round(change, 1) if change is not None else None,
-        "trend": "rising" if change is not None and change > 5 else "falling" if change is not None and change < -5 else "stable",
-        "peak_month": max(complete_points or series, key=lambda point: point["value"])["month"],
+        "trend": trend,
+        "peak_month": max(reversed(complete_points), key=lambda point: point["value"])["month"],
         "months_analyzed": len(complete_points),
         "partial_month_ignored": True,
         "series": series,
@@ -155,9 +157,9 @@ def mock_demand(query: str, months: int, geo: str) -> dict[str, Any]:
 
 @st.cache_data(ttl=900, show_spinner=False)
 def load_demand(query: str, months: int, geo: str) -> tuple[dict[str, Any] | None, str | None]:
-    if USE_MOCK_DEMAND:
-        return mock_demand(query, months, geo), None
     try:
+        if USE_MOCK_DEMAND:
+            return mock_demand(query, months, geo), None
         return client.get_demand(query, months=months, geo=geo), None
     except APIError as exc:
         return None, exc.message
@@ -172,6 +174,18 @@ def show_series_chart(points: list[dict[str, Any]]) -> None:
         x="fecha",
         y="interés",
     )
+
+
+def format_percentage(value, factor=1):
+    """Formatea un porcentaje o indica que no se puede calcular."""
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        return "No disponible"
+    return f"{value * factor:+.1f}%"
+
+
+def source_label(source):
+    return {"demo": "Demostración", "simulated": "Simulada", "wikipedia": "Wikipedia",
+            "trends": "Google Trends", "manual": "Manual"}.get(source, "Origen no confirmado")
 
 
 st.title("📈 TrendWatch")
@@ -202,55 +216,61 @@ with tab_demand:
 
     if submitted:
         if len(query.strip()) < 2:
-            st.warning("Escribe al menos dos caracteres.")
+            st.session_state["demand_result"] = (None, "Escribe al menos dos caracteres.")
         else:
             with st.spinner("Consultando la demanda..."):
-                demand, error = load_demand(query.strip(), months, geo)
-            if error:
-                st.error(f"No se pudo consultar /v1/demand: {error}")
-                if not USE_MOCK_DEMAND:
-                    st.caption("El modo simulado está desactivado. Se activará únicamente con USE_MOCK_DEMAND=true.")
-            elif demand:
-                if USE_MOCK_DEMAND:
-                    st.warning("MODO DEMOSTRACIÓN: estos valores son simulados.")
-                if demand.get("unit"):
-                    st.caption(demand["unit"])
-                if demand.get("note"):
-                    st.caption(demand["note"])
-                metric_cols = st.columns(4)
-                metric_cols[0].metric("Índice actual", demand.get("demand_index", "—"))
-                metric_cols[1].metric("Nivel", LEVELS.get(demand.get("level"), "—"))
-                metric_cols[2].metric("Cambio", f'{demand.get("change_pct", 0):+.1f}%')
-                metric_cols[3].metric("Tendencia", TRENDS.get(demand.get("trend"), "—"))
-                series = demand.get("series", [])
-                if series:
-                    st.line_chart(
-                        [{"mes": point["month"], "índice": point["value"]} for point in series],
-                        x="mes",
-                        y="índice",
-                    )
-                detail_cols = st.columns(3)
-                detail_cols[0].metric("Media reciente", demand.get("recent_avg", "—"))
-                detail_cols[1].metric("Media anterior", demand.get("previous_avg", "—"))
-                detail_cols[2].metric("Mes de máximo", demand.get("peak_month", "—"))
-                st.caption(
-                    f"Fuente: {demand.get('source', '—')} · "
-                    f"Periodo analizado: {demand.get('months_analyzed', len(series))} meses · "
-                    f"Geografía: {demand.get('geo') or 'Global'}"
-                )
+                st.session_state["demand_result"] = load_demand(query.strip(), months, geo)
+
+    demand, error = st.session_state.get("demand_result", (None, None))
+    if error:
+        st.error(error)
+    elif demand:
+        if demand.get("source") == "simulated":
+            st.warning("MODO DEMOSTRACIÓN: estos valores son simulados.")
+        st.write(f"**Resultado: {demand.get('query', '—')}**")
+        if demand.get("unit"):
+            st.caption(demand["unit"])
+        if demand.get("note"):
+            st.caption(demand["note"])
+        metric_cols = st.columns(4)
+        metric_cols[0].metric("Índice actual", demand.get("demand_index", "—"))
+        metric_cols[1].metric("Nivel", LEVELS.get(demand.get("level"), "—"))
+        metric_cols[2].metric("Cambio", format_percentage(demand.get("change_pct")))
+        metric_cols[3].metric("Tendencia", TRENDS.get(demand.get("trend"), "—"))
+        series = demand.get("series", [])
+        if series:
+            st.line_chart(
+                [{"mes": point["month"], "índice": point["value"]} for point in series],
+                x="mes", y="índice",
+            )
+        detail_cols = st.columns(3)
+        detail_cols[0].metric("Media reciente", demand.get("recent_avg", "—"))
+        detail_cols[1].metric("Media anterior", demand.get("previous_avg", "—"))
+        detail_cols[2].metric("Mes de máximo", demand.get("peak_month", "—"))
+        st.caption(
+            f"Fuente: {source_label(demand.get('source'))} · "
+            f"Periodo analizado: {demand.get('months_analyzed', len(series))} meses · "
+            f"Geografía: {demand.get('geo') or 'Global'}"
+        )
+
 
 with tab_rising:
     st.subheader("Productos con mayor crecimiento")
     st.caption("Ranking calculado por la API a partir de la evolución del interés.")
     if rising_are_demo:
         st.warning("Ranking de ejemplo: la API no está disponible.")
+    if any(item.get("source") in ("demo", "simulated") for item in rising):
+        st.warning("El ranking incluye datos de demostración o simulados. No son datos de mercado reales.")
+    if any(item.get("source") is None for item in rising):
+        st.warning("Hay productos cuyo origen no se ha podido confirmar.")
     if rising:
         st.dataframe(
             [
                 {
                     "Producto": item.get("name"),
                     "Categoría": item.get("category"),
-                    "Crecimiento (%)": round(item.get("growth", 0) * 100, 1),
+                    "Crecimiento (%)": round(item["growth"] * 100, 1) if item.get("growth") is not None else None,
+                    "Fuente": source_label(item.get("source")),
                     "Pico detectado": "Sí" if item.get("is_spike") else "No",
                 }
                 for item in rising
@@ -259,7 +279,7 @@ with tab_rising:
             hide_index=True,
         )
         st.bar_chart(
-            [{"producto": item.get("name"), "crecimiento (%)": item.get("growth", 0) * 100} for item in rising],
+            [{"producto": item.get("name"), "crecimiento (%)": item["growth"] * 100} for item in rising if item.get("growth") is not None],
             x="producto",
             y="crecimiento (%)",
         )
@@ -279,22 +299,35 @@ with tab_watch:
         if series_are_demo:
             st.warning("Histórico de ejemplo: no se pudo consultar la API.")
         st.write(f"**{series_data.get('name', selected_label)}**")
-        show_series_chart(series_data.get("series", []))
-        spike, spike_is_error, spike_message = load_spike(selected_id)
+        points = series_data.get("series", [])
+        source = series_data.get("source")
+        st.caption(f"Fuente: {source_label(source)}")
+        if source in ("demo", "simulated"):
+            st.warning("Este histórico es de demostración o simulado; no representa datos reales de mercado.")
+        if points:
+            st.caption(f"Último dato disponible: {points[-1]['date']}")
+        show_series_chart(points)
+        if series_are_demo:
+            spike, spike_is_error, spike_message = None, False, "No se combina el histórico de ejemplo con un pico de otra fuente."
+        else:
+            spike, spike_is_error, spike_message = load_spike(selected_id)
         if spike_is_error:
             st.error(f"No se pudo consultar la detección de picos: {spike_message}")
         elif spike is None:
             st.info(spike_message or "No hay resultado de detección de picos.")
         else:
-            if spike.get("is_spike"):
-                st.warning("Se ha detectado un posible pico de interés.")
+            st.caption(f"Fuente del análisis: {source_label(spike.get('source'))}")
+            if spike.get("growth") is None:
+                st.info("No se puede confirmar un pico porcentual: la media de referencia es cero o no está disponible.")
+            elif spike.get("is_spike"):
+                st.warning("Se ha detectado un posible pico de interés en el último dato disponible.")
             else:
-                st.success("No se detecta un pico de interés actualmente.")
+                st.success("No se detecta un pico de interés en el último dato disponible.")
             spike_cols = st.columns(3)
             spike_growth = spike.get("growth")
             spike_cols[0].metric(
                 "Crecimiento",
-                f"{spike_growth * 100:+.1f}%" if isinstance(spike_growth, (int, float)) else "?",
+                format_percentage(spike_growth, factor=100),
             )
             spike_cols[1].metric("Último valor", spike.get("last_value", "—"))
             spike_cols[2].metric("Media de referencia", spike.get("baseline_mean", "—"))
