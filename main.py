@@ -156,15 +156,17 @@ class ProductPage(BaseModel):
 class SeriesRead(BaseModel):
     id: int
     name: str
+    source: str
     series: list[SeriesPoint]
 
 
 class SpikeRead(BaseModel):
     id: int
     name: str
+    source: str
     is_spike: bool
     z_score: float
-    growth: float
+    growth: float | None
     last_value: float
     baseline_mean: float
 
@@ -172,8 +174,9 @@ class SpikeRead(BaseModel):
 class RisingItem(BaseModel):
     id: int
     name: str
+    source: str
     category: str
-    growth: float
+    growth: float | None
     z_score: float
     is_spike: bool
 
@@ -371,7 +374,7 @@ def get_product(product_id: int) -> ProductRead:
 @app.get("/v1/products/{product_id}/series", tags=["Análisis"], summary="Serie diaria de interés", responses=R404)
 def get_series(product_id: int, days: Annotated[int, Query(ge=1, le=730)] = 90) -> SeriesRead:
     product = find_or_404(product_id)
-    return SeriesRead(id=product.id, name=product.name, series=product.series[-days:])
+    return SeriesRead(id=product.id, name=product.name, source=product.source, series=product.series[-days:])
 
 
 @app.get("/v1/products/{product_id}/spike", tags=["Análisis"], summary="¿Hay un pico ahora?",
@@ -386,7 +389,7 @@ def get_spike(
     result = analyze([p.value for p in product.series], window=window, z_threshold=z_threshold)
     if result is None:
         raise HTTPException(409, "Not enough history to analyze")
-    return SpikeRead(id=product.id, name=product.name, **result)
+    return SpikeRead(id=product.id, name=product.name, source=product.source, **result)
 
 
 @app.get("/v1/rankings/rising", tags=["Análisis"], summary="Ranking de productos en ascenso")
@@ -394,8 +397,8 @@ def rising(limit: Annotated[int, Query(ge=1, le=50)] = 10) -> list[RisingItem]:
     ranking = []
     for row in catalog():
         result = analyze([p.value for p in row.series])
-        if result is not None:
-            ranking.append(RisingItem(id=row.id, name=row.name, category=row.category,
+        if result is not None and result["growth"] is not None:
+            ranking.append(RisingItem(id=row.id, name=row.name, source=row.source, category=row.category,
                                       growth=result["growth"], z_score=result["z_score"], is_spike=result["is_spike"]))
     return sorted(ranking, key=lambda item: item.growth, reverse=True)[:limit]
 
