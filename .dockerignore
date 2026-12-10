@@ -1,0 +1,22 @@
+# Nada de esto debe entrar en la imagen
+.git
+.gitignore
+.github
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secretos: se pasan por variables de entorno, nunca dentro de la imagen
+.env
+.env.*
+!.env.example
+
+# No hacen falta para ejecutar la API (los tests y data/products.json SÍ se quedan)
+docs/
+pruebas/
+dashboard/
+*.zip
+data/*.tmp
+data/*.db*
